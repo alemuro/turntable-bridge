@@ -7,10 +7,12 @@
 ## 🚀 Característiques
 
 - **Emparellament i Reconnexió Automàtica**: Detecta quan el tocadiscos s'encén i s'hi connecta immediatament sense intervenció.
-- **Emissió en Directe d'Alta Qualitat**: Codificació MP3 256kbps disponible directament a `http://<ip>:8080/sonos.mp3` mitjançant proxy intern.
-- **Port Únic per a Tot (8080)**: Interfície web, API REST, Swagger i reproducció d'àudio unificats sota un sol port per facilitar Ingress/Homelab.
-- **Panell de Control & Dashboard Web**: Interfície moderna i accessible a `http://<ip>:8080/` amb estat en temps real i animació de vinil.
-- **API REST & Swagger UI**: Documentació interactiva OpenAPI a `http://<ip>:8080/docs` i endpoints de control a `/api`.
+- **Processament d'Àudio & Equalitzador LADSPA**: Filtre multibanda `mbeq` de 15 bandes a PulseAudio amb perfils d'àudio (Calidesa Vinil, Reforç Greus, Vocal, Pla) i sliders en viu des de la web UI.
+- **Protecció Anti-Clipping**: Control automàtic del guany d'entrada Bluetooth per evitar distorsió digital als pics de so dels tocadiscs Fenton.
+- **Emissió en Directe d'Alta Qualitat (320 kbps MP3)**: Màxima resolució sonora disponible directament a `http://<ip>:8080/sonos.mp3` mitjançant proxy intern.
+- **Port Únic per a Tot (8080)**: Interfície web, API REST, Swagger, gestió d'àudio i reproducció unificats sota un sol port per facilitar Ingress/Homelab.
+- **Panell de Control & Dashboard Web**: Interfície moderna i accessible a `http://<ip>:8080/` amb estat en temps real, control d'EQ i animació de vinil.
+- **API REST & Swagger UI**: Documentació interactiva OpenAPI a `http://<ip>:8080/docs` i endpoints de control a `/api` (incloent `/api/audio/eq`).
 - **Integració amb Sonos & Home Assistant**: Botons "Enviar a Sonos" i "Aturar Sonos" integrats.
 - **Empaquetat per a Docker & Homelab**: Llesta per desplegar amb `docker compose`.
 

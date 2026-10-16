@@ -5,9 +5,9 @@
 
 ## Architecture
 - **Bluetooth Stack**: BlueZ (`bluetoothd`) + `bt-agent` (NoInputNoOutput) + `bt-turntable-autoconnect.sh`
-- **Audio Routing**: PulseAudio (`module-switch-on-connect`, `module-bluez5-device`)
-- **Streaming Engine**: DarkIce (MP3 live encoder 256kbps) -> Icecast2 (HTTP audio mountpoint on port 8000)
-- **Control API & UI**: Python 3 HTTP server (`phonos-status-api.py`) on port 8080 with Swagger UI (`/docs`), OpenAPI 3.0 (`/openapi.json`), REST endpoints (`/api`), Home Assistant/Sonos cast integration (`/api/sonos/play`, `/api/sonos/stop`), and real-time accessible web dashboard (`/`).
+- **Audio Routing & DSP**: PulseAudio (`module-null-sink`, `module-ladspa-sink` amb equalitzador `mbeq_1197` 15 bandes, `module-loopback`, protecció anti-clipping).
+- **Streaming Engine**: DarkIce (MP3 live encoder 320kbps màxima fidelitat) -> Icecast2 (HTTP audio mountpoint on port 8000).
+- **Control API & UI**: Python 3 HTTP server (`phonos-status-api.py`) on port 8080 with Swagger UI (`/docs`), OpenAPI 3.0 (`/openapi.json`), REST endpoints (`/api`), live parametric EQ controls & presets (`/api/audio/eq`), Home Assistant/Sonos cast integration (`/api/sonos/play`, `/api/sonos/stop`), and real-time accessible web dashboard (`/`).
 
 ## Key Files
 - `Dockerfile`: Debian Trixie container containing BlueZ, PulseAudio, DarkIce, Icecast2, and Python API.

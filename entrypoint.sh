@@ -38,12 +38,17 @@ EOF
 su -s /bin/bash icecast2 -c "/usr/bin/icecast2 -c /etc/icecast2/icecast.xml -b"
 echo "[+] Icecast2 running on port 8000"
 
-# 2. Start PulseAudio daemon
+# 2. Start PulseAudio daemon & initialize EQ audio pipeline
 pulseaudio --start --exit-idle-time=-1 --system=false
 pactl load-module module-switch-on-connect >/dev/null 2>&1 || true
 pactl load-module module-bluetooth-discover >/dev/null 2>&1 || true
 pactl load-module module-bluetooth-policy >/dev/null 2>&1 || true
-echo "[+] PulseAudio initialized"
+
+# Initialize null-sink master and LADSPA equalizer sink
+pactl load-module module-null-sink sink_name=turntable_out sink_properties=device.description="Phonos_Master_Output" >/dev/null 2>&1 || true
+pactl load-module module-ladspa-sink sink_name=turntable_eq sink_master=turntable_out plugin=mbeq_1197 label=mbeq control=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 >/dev/null 2>&1 || true
+pactl set-default-source turntable_out.monitor >/dev/null 2>&1 || true
+echo "[+] PulseAudio initialized with LADSPA equalizer pipeline"
 
 # 3. Start Bluetooth agent and autoconnect daemon if D-Bus socket is available
 if [ -S /var/run/dbus/system_bus_socket ]; then

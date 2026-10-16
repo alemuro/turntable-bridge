@@ -30,6 +30,146 @@ def restart_darkice():
     time.sleep(1)
     run_cmd("darkice -c /etc/darkice.cfg >/dev/null 2>&1 &")
 
+EQ_CONFIG_FILE = "/etc/phonos-eq.json"
+EQ_BANDS_FREQ = [50, 100, 156, 220, 311, 440, 622, 880, 1250, 1750, 2500, 3500, 5000, 10000, 20000]
+
+EQ_PRESETS = {
+    "warm_vinyl": {
+        "name": "Calidesa Vinil",
+        "description": "Ideal per a càpsules ceràmiques i tocadiscs Fenton: suavitza estridències i omple els greus.",
+        "bass": 4.5,
+        "mid": 0.5,
+        "treble": -3.0,
+        "gain": 85,
+        "bands": [4.5, 4.0, 3.0, 2.0, 1.0, 0.5, 0.0, 0.0, 0.0, -0.5, -1.0, -1.5, -2.5, -4.0, -5.0]
+    },
+    "bass_boost": {
+        "name": "Reforç de Greus (Bass+)",
+        "description": "Reforç de greus profunds (+6 dB) per a discos amb so buit o agulles planes.",
+        "bass": 6.0,
+        "mid": 0.0,
+        "treble": 0.0,
+        "gain": 85,
+        "bands": [6.0, 5.5, 4.5, 3.0, 1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    },
+    "vocal": {
+        "name": "Claredat Vocal",
+        "description": "Realça mitjos per a veus i instruments acústics nets.",
+        "bass": 0.0,
+        "mid": 3.0,
+        "treble": 1.0,
+        "gain": 85,
+        "bands": [0.0, 0.0, 0.0, 0.5, 1.5, 3.0, 3.5, 3.0, 2.0, 1.0, 0.5, 0.0, 0.0, 0.0, 0.0]
+    },
+    "flat": {
+        "name": "Pla (Bypass)",
+        "description": "Sense equalització (0 dB en totes les bandes).",
+        "bass": 0.0,
+        "mid": 0.0,
+        "treble": 0.0,
+        "gain": 100,
+        "bands": [0.0] * 15
+    }
+}
+
+def compute_bands_from_3way(bass, mid, treble):
+    b_weights = [1.0, 0.9, 0.7, 0.4, 0.15, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    m_weights = [0.0, 0.0, 0.1, 0.3, 0.6, 0.9, 1.0, 0.9, 0.7, 0.4, 0.1, 0.0, 0.0, 0.0, 0.0]
+    t_weights = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.1, 0.3, 0.5, 0.7, 0.85, 0.95, 1.0, 1.0]
+    bands = []
+    for i in range(15):
+        val = bass * b_weights[i] + mid * m_weights[i] + treble * t_weights[i]
+        bands.append(round(val, 1))
+    return bands
+
+def get_eq_config():
+    if os.path.exists(EQ_CONFIG_FILE):
+        try:
+            with open(EQ_CONFIG_FILE, "r") as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return {
+        "preset": "warm_vinyl",
+        "bass": 4.5,
+        "mid": 0.5,
+        "treble": -3.0,
+        "gain": 85,
+        "bands": list(EQ_PRESETS["warm_vinyl"]["bands"]),
+        "anti_clipping": True
+    }
+
+def save_eq_config(cfg):
+    try:
+        with open(EQ_CONFIG_FILE, "w") as f:
+            json.dump(cfg, f, indent=2)
+    except Exception:
+        pass
+
+def apply_eq_to_pulseaudio(cfg):
+    preset = cfg.get("preset", "custom")
+    if preset in EQ_PRESETS and preset != "custom":
+        p_data = EQ_PRESETS[preset]
+        cfg["bass"] = p_data["bass"]
+        cfg["mid"] = p_data["mid"]
+        cfg["treble"] = p_data["treble"]
+        cfg["bands"] = list(p_data["bands"])
+        if "gain" not in cfg:
+            cfg["gain"] = p_data.get("gain", 85)
+
+    bands = cfg.get("bands")
+    if not bands or len(bands) != 15:
+        bands = compute_bands_from_3way(
+            float(cfg.get("bass", 0)),
+            float(cfg.get("mid", 0)),
+            float(cfg.get("treble", 0))
+        )
+        cfg["bands"] = bands
+
+    gain = int(cfg.get("gain", 85))
+    gain = max(50, min(100, gain))
+    cfg["gain"] = gain
+    cfg["anti_clipping"] = (gain < 95)
+
+    ctrl_str = ",".join(str(round(float(b), 1)) for b in bands)
+
+    # 1. Assegurar sink master null
+    sinks_out = run_cmd("pactl list sinks short")
+    if "turntable_out" not in sinks_out:
+        run_cmd("pactl load-module module-null-sink sink_name=turntable_out sink_properties=device.description=Phonos_Master_Output")
+        run_cmd("pactl set-default-source turntable_out.monitor")
+
+    # 2. Desconnectar loopback actiu abans de recarregar EQ
+    mods = run_cmd("pactl list modules short")
+    for line in mods.splitlines():
+        if "module-loopback" in line and "turntable_eq" in line:
+            m_id = line.split()[0]
+            run_cmd(f"pactl unload-module {m_id}")
+
+    # 3. Descarregar sink LADSPA antic
+    for line in mods.splitlines():
+        if "module-ladspa-sink" in line and "turntable_eq" in line:
+            m_id = line.split()[0]
+            run_cmd(f"pactl unload-module {m_id}")
+
+    # 4. Carregar nou sink LADSPA amb els valors d'equalització
+    run_cmd(f"pactl load-module module-ladspa-sink sink_name=turntable_eq sink_master=turntable_out plugin=mbeq_1197 label=mbeq control={ctrl_str}")
+
+    # 5. Aplicar guany / headroom a la font Bluetooth i reconnectar loopback
+    sources_out = run_cmd("pactl list sources short")
+    bt_source = None
+    for line in sources_out.splitlines():
+        if "bluez_source" in line:
+            bt_source = line.split()[1]
+            break
+
+    if bt_source:
+        run_cmd(f"pactl set-source-volume {bt_source} {gain}%")
+        run_cmd(f"pactl load-module module-loopback source={bt_source} sink=turntable_eq latency_msec=30")
+
+    save_eq_config(cfg)
+    return cfg
+
 def get_service_status(svc_name):
     patterns = {
         "icecast2": "icecast2",
@@ -218,6 +358,7 @@ def get_full_status():
             "configured": bool(HASS_URL and HASS_TOKEN),
             "ha_url": HASS_URL
         },
+        "equalizer": get_eq_config(),
         "system": get_system_status()
     }
 
@@ -466,6 +607,77 @@ OPENAPI_SPEC = {
                                     "properties": {
                                         "status": {"type": "string", "example": "ok"},
                                         "message": {"type": "string", "example": "Reproducció aturada a media_player.menjador_sonos_2"}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/audio/eq": {
+            "get": {
+                "summary": "Obtenir configuració de l'equalitzador d'àudio",
+                "description": "Retorna el preset actiu, bandes en dB de LADSPA (50Hz a 20kHz), estat anti-clipping i guany d'entrada.",
+                "responses": {
+                    "200": {
+                        "description": "Configuració d'equalitzador retornada correctament",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "status": {"type": "string", "example": "ok"},
+                                        "equalizer": {
+                                            "type": "object",
+                                            "properties": {
+                                                "preset": {"type": "string", "example": "warm_vinyl"},
+                                                "bass": {"type": "number", "example": 4.5},
+                                                "mid": {"type": "number", "example": 0.5},
+                                                "treble": {"type": "number", "example": -3.0},
+                                                "gain": {"type": "integer", "example": 85},
+                                                "bands": {"type": "array", "items": {"type": "number"}},
+                                                "anti_clipping": {"type": "boolean", "example": true}
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "post": {
+                "summary": "Actualitzar configuració d'equalitzador i guany d'entrada",
+                "description": "Aplica canvis en calent a PulseAudio LADSPA (mbeq 15 bandes) i ajusta el volum de protecció contra saturació.",
+                "requestBody": {
+                    "description": "Dades d'equalització (preset, bass, mid, treble, gain, o bandes individuals)",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "preset": {"type": "string", "example": "warm_vinyl"},
+                                    "bass": {"type": "number", "example": 4.5},
+                                    "mid": {"type": "number", "example": 0.5},
+                                    "treble": {"type": "number", "example": -3.0},
+                                    "gain": {"type": "integer", "example": 85},
+                                    "bands": {"type": "array", "items": {"type": "number"}}
+                                }
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "description": "Equalitzador actualitzat correctament",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "status": {"type": "string", "example": "ok"},
+                                        "message": {"type": "string", "example": "Equalitzador actualitzat correctament"}
                                     }
                                 }
                             }
@@ -1118,6 +1330,161 @@ DASHBOARD_HTML = """<!DOCTYPE html>
             line-height: 1.45;
         }
 
+        /* Equalizer Styles */
+        .eq-presets-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+            gap: 8px;
+            margin-bottom: 12px;
+        }
+
+        .btn-eq-preset {
+            padding: 8px 10px;
+            background: #111827;
+            border: 1px solid var(--border-strong);
+            color: var(--text-secondary);
+            border-radius: var(--radius-elem);
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.15s ease;
+            text-align: center;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+        }
+
+        .btn-eq-preset:hover {
+            border-color: var(--sky-accent);
+            color: var(--text-primary);
+        }
+
+        .btn-eq-preset.active {
+            background: rgba(14, 165, 233, 0.15);
+            border-color: var(--sky-accent);
+            color: var(--sky-accent);
+            box-shadow: 0 0 10px rgba(14, 165, 233, 0.2);
+        }
+
+        .eq-desc-box {
+            font-size: 12px;
+            color: var(--text-muted);
+            background: #0b1120;
+            border: 1px solid var(--border-subtle);
+            padding: 8px 12px;
+            border-radius: 6px;
+            margin-bottom: 14px;
+            line-height: 1.4;
+        }
+
+        .eq-sliders-row {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 12px;
+            margin-bottom: 14px;
+        }
+
+        @media (max-width: 600px) {
+            .eq-sliders-row {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        .eq-slider-card {
+            background: #0b1120;
+            border: 1px solid var(--border-subtle);
+            padding: 12px;
+            border-radius: 8px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .eq-slider-card.gain-card {
+            background: #0f172a;
+            border-color: rgba(16, 185, 129, 0.3);
+        }
+
+        .eq-slider-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            font-size: 12px;
+            font-weight: 600;
+        }
+
+        .eq-slider-header span.label {
+            color: var(--text-primary);
+        }
+
+        .eq-slider-header span.val {
+            font-family: var(--font-mono);
+            color: var(--sky-accent);
+            font-size: 11.5px;
+        }
+
+        .eq-range-input {
+            -webkit-appearance: none;
+            width: 100%;
+            height: 6px;
+            border-radius: 3px;
+            background: #1e293b;
+            outline: none;
+            cursor: pointer;
+        }
+
+        .eq-range-input::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 16px;
+            height: 16px;
+            border-radius: 50%;
+            background: var(--sky-accent);
+            cursor: pointer;
+            box-shadow: 0 0 6px rgba(14, 165, 233, 0.6);
+            transition: transform 0.1s ease;
+        }
+
+        .eq-range-input::-webkit-slider-thumb:hover {
+            transform: scale(1.15);
+        }
+
+        .eq-gain-row {
+            margin-bottom: 14px;
+        }
+
+        .eq-bands-drawer {
+            margin-top: 10px;
+            border-top: 1px solid var(--border-subtle);
+            padding-top: 10px;
+        }
+
+        .eq-bands-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(42px, 1fr));
+            gap: 6px;
+            margin-top: 8px;
+        }
+
+        .eq-band-col {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 4px;
+            font-size: 9.5px;
+            font-family: var(--font-mono);
+            color: var(--text-muted);
+        }
+
+        .eq-band-slider {
+            -webkit-appearance: slider-vertical;
+            writing-mode: bt-lr;
+            height: 70px;
+            width: 18px;
+            cursor: pointer;
+        }
+
         /* Toast UI */
         #toast {
             position: fixed;
@@ -1283,6 +1650,91 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                         </div>
                     </div>
                 </div>
+            </section>
+
+            <!-- Sound Processing & Equalizer -->
+            <section class="card" aria-labelledby="eq-title">
+                <div class="card-header">
+                    <h2 class="card-title" id="eq-title">
+                        <svg class="icon-svg" viewBox="0 0 24 24" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg>
+                        Processament de So & Equalitzador
+                    </h2>
+                    <span class="state-tag active" id="anti-clipping-badge">
+                        Anti-Clipping Actiu
+                    </span>
+                </div>
+
+                <!-- Presets selection -->
+                <div class="eq-presets-grid" role="group" aria-label="Perfils d'equalització">
+                    <button type="button" class="btn-eq-preset" id="preset-btn-warm_vinyl" onclick="selectPreset('warm_vinyl')">
+                        🎵 Calidesa Vinil
+                    </button>
+                    <button type="button" class="btn-eq-preset" id="preset-btn-bass_boost" onclick="selectPreset('bass_boost')">
+                        🔊 Reforç Greus
+                    </button>
+                    <button type="button" class="btn-eq-preset" id="preset-btn-vocal" onclick="selectPreset('vocal')">
+                        🎙️ Claredat Vocal
+                    </button>
+                    <button type="button" class="btn-eq-preset" id="preset-btn-flat" onclick="selectPreset('flat')">
+                        ⚖️ Pla (Bypass)
+                    </button>
+                </div>
+
+                <div class="eq-desc-box" id="eq-preset-desc">
+                    Carregant perfil d'àudio...
+                </div>
+
+                <!-- Main 3-Way EQ Sliders -->
+                <div class="eq-sliders-row">
+                    <div class="eq-slider-card">
+                        <div class="eq-slider-header">
+                            <span class="label">Greus (Bass)</span>
+                            <span class="val" id="val-eq-bass">+4.5 dB</span>
+                        </div>
+                        <input type="range" class="eq-range-input" id="slider-eq-bass" min="-12" max="12" step="0.5" value="4.5" oninput="onEq3WayChange()">
+                        <span style="font-size:10px;color:var(--text-muted);">50 Hz - 250 Hz (Cos i profunditat)</span>
+                    </div>
+
+                    <div class="eq-slider-card">
+                        <div class="eq-slider-header">
+                            <span class="label">Mitjos (Mid)</span>
+                            <span class="val" id="val-eq-mid">+0.5 dB</span>
+                        </div>
+                        <input type="range" class="eq-range-input" id="slider-eq-mid" min="-12" max="12" step="0.5" value="0.5" oninput="onEq3WayChange()">
+                        <span style="font-size:10px;color:var(--text-muted);">400 Hz - 3 kHz (Veus i presència)</span>
+                    </div>
+
+                    <div class="eq-slider-card">
+                        <div class="eq-slider-header">
+                            <span class="label">Aguts (Treble)</span>
+                            <span class="val" id="val-eq-treble">-3.0 dB</span>
+                        </div>
+                        <input type="range" class="eq-range-input" id="slider-eq-treble" min="-12" max="12" step="0.5" value="-3.0" oninput="onEq3WayChange()">
+                        <span style="font-size:10px;color:var(--text-muted);">4 kHz - 20 kHz (Sibilàncies i aire)</span>
+                    </div>
+                </div>
+
+                <!-- Input Gain / Anti-Clipping Slider -->
+                <div class="eq-slider-card gain-card eq-gain-row">
+                    <div class="eq-slider-header">
+                        <span class="label">🛡️ Guany d'Entrada Bluetooth (Headroom Anti-Saturació)</span>
+                        <span class="val" id="val-eq-gain">85% (-1.4 dB)</span>
+                    </div>
+                    <input type="range" class="eq-range-input" id="slider-eq-gain" min="50" max="100" step="1" value="85" oninput="onEqGainChange()">
+                    <span style="font-size:11px;color:var(--text-secondary);line-height:1.3;" id="gain-help-text">
+                        Nivell òptim al 80-85% per evitar clipping digital amb els pics de volum del tocadiscs Fenton.
+                    </span>
+                </div>
+
+                <!-- Collapsible 15-Band LADSPA details -->
+                <details class="eq-bands-drawer">
+                    <summary style="cursor:pointer;font-size:11.5px;color:var(--sky-accent);font-weight:600;user-select:none;">
+                        Ajust Fi de 15 Bandes LADSPA (mbeq)
+                    </summary>
+                    <div class="eq-bands-grid" id="eq-15bands-container">
+                        <!-- Populated by JS -->
+                    </div>
+                </details>
             </section>
 
             <!-- 2-Column Metrics -->
@@ -1496,6 +1948,12 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                 const date = new Date(data.timestamp);
                 document.getElementById('val-sync-time').innerText = date.toLocaleTimeString();
 
+                // Equalizer & Audio Processing
+                const eq = data.equalizer;
+                if (eq && !isUserInteractingWithEq) {
+                    syncEqUI(eq);
+                }
+
                 // Raw JSON
                 document.getElementById('raw-json').innerText = JSON.stringify(data, null, 2);
 
@@ -1503,6 +1961,170 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                 console.error('Error refreshing status:', err);
             }
         }
+
+        // --- Equalizer Frontend Logic ---
+        const EQ_FREQS = [50, 100, 156, 220, 311, 440, 622, 880, 1250, 1750, 2500, 3500, 5000, 10000, 20000];
+        const PRESET_DESCRIPTIONS = {
+            warm_vinyl: "🎵 Calidesa Vinil: Reforç de greus càlids (+4.5 dB) i atenuació de sibilàncies agudes (-3.0 dB) per compensar càpsules ceràmiques tipus Fenton.",
+            bass_boost: "🔊 Reforç Greus (Bass+): Greus profunds (+6.0 dB) per omplir l'habitació a Sonos.",
+            vocal: "🎙️ Claredat Vocal: Realça freqüències mitjanes (+3.0 dB) per a veus, jazz i acústics.",
+            flat: "⚖️ Pla (Bypass): Corba neutra (0 dB a totes les bandes sense coloració sonora).",
+            custom: "⚙️ Personalitzat: Ajust a mida de greus, mitjos, aguts o bandes individuals."
+        };
+
+        let isUserInteractingWithEq = false;
+        let eqDebounceTimer = null;
+
+        function init15Bands() {
+            const container = document.getElementById('eq-15bands-container');
+            if (!container || container.children.length > 0) return;
+            EQ_FREQS.forEach((freq, idx) => {
+                const label = freq >= 1000 ? `${(freq/1000).toFixed(freq % 1000 ? 1 : 0)}k` : `${freq}`;
+                const col = document.createElement('div');
+                col.className = 'eq-band-col';
+                col.innerHTML = `
+                    <span id="eq-band-val-${idx}">0</span>
+                    <input type="range" class="eq-band-slider" id="eq-band-slider-${idx}" min="-12" max="12" step="0.5" value="0"
+                           oninput="onSingleBandChange(${idx}, this.value)"
+                           onmousedown="isUserInteractingWithEq=true" onmouseup="isUserInteractingWithEq=false"
+                           ontouchstart="isUserInteractingWithEq=true" ontouchend="isUserInteractingWithEq=false">
+                    <span>${label}</span>
+                `;
+                container.appendChild(col);
+            });
+        }
+
+        function syncEqUI(eq) {
+            init15Bands();
+            const preset = eq.preset || 'warm_vinyl';
+            document.querySelectorAll('.btn-eq-preset').forEach(btn => {
+                btn.classList.remove('active');
+            });
+            const activeBtn = document.getElementById(`preset-btn-${preset}`);
+            if (activeBtn) activeBtn.classList.add('active');
+
+            const descEl = document.getElementById('eq-preset-desc');
+            if (descEl) descEl.innerText = PRESET_DESCRIPTIONS[preset] || PRESET_DESCRIPTIONS.custom;
+
+            const bass = parseFloat(eq.bass ?? 0);
+            const mid = parseFloat(eq.mid ?? 0);
+            const treble = parseFloat(eq.treble ?? 0);
+            const gain = parseInt(eq.gain ?? 85);
+
+            document.getElementById('slider-eq-bass').value = bass;
+            document.getElementById('val-eq-bass').innerText = `${bass > 0 ? '+' : ''}${bass.toFixed(1)} dB`;
+
+            document.getElementById('slider-eq-mid').value = mid;
+            document.getElementById('val-eq-mid').innerText = `${mid > 0 ? '+' : ''}${mid.toFixed(1)} dB`;
+
+            document.getElementById('slider-eq-treble').value = treble;
+            document.getElementById('val-eq-treble').innerText = `${treble > 0 ? '+' : ''}${treble.toFixed(1)} dB`;
+
+            document.getElementById('slider-eq-gain').value = gain;
+            const gainDb = ((gain - 100) * 0.1).toFixed(1);
+            document.getElementById('val-eq-gain').innerText = `${gain}% (${gainDb >= 0 ? '+' : ''}${gainDb} dB)`;
+
+            const badge = document.getElementById('anti-clipping-badge');
+            if (gain <= 90) {
+                badge.className = 'state-tag active';
+                badge.innerText = 'Anti-Clipping Actiu';
+            } else {
+                badge.className = 'state-tag inactive';
+                badge.innerText = 'Risc Saturació (Alt)';
+            }
+
+            if (eq.bands && Array.isArray(eq.bands)) {
+                eq.bands.forEach((val, idx) => {
+                    const slider = document.getElementById(`eq-band-slider-${idx}`);
+                    const text = document.getElementById(`eq-band-val-${idx}`);
+                    if (slider) slider.value = val;
+                    if (text) text.innerText = `${val > 0 ? '+' : ''}${parseFloat(val).toFixed(0)}`;
+                });
+            }
+        }
+
+        async function postEqConfig(payload) {
+            try {
+                showToast("Aplicant canvis d'equalitzador a l'instant...");
+                const res = await fetch('/api/audio/eq', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                const data = await res.json();
+                if (data.status === 'ok') {
+                    showToast(data.message || "Equalitzador actualitzat");
+                    syncEqUI(data.equalizer);
+                } else {
+                    showToast("Error en aplicar equalitzador");
+                }
+            } catch (err) {
+                showToast(`Error de connexió: ${err.message}`);
+            }
+        }
+
+        function selectPreset(presetName) {
+            postEqConfig({ preset: presetName });
+        }
+
+        function onEq3WayChange() {
+            isUserInteractingWithEq = true;
+            const bass = parseFloat(document.getElementById('slider-eq-bass').value);
+            const mid = parseFloat(document.getElementById('slider-eq-mid').value);
+            const treble = parseFloat(document.getElementById('slider-eq-treble').value);
+
+            document.getElementById('val-eq-bass').innerText = `${bass > 0 ? '+' : ''}${bass.toFixed(1)} dB`;
+            document.getElementById('val-eq-mid').innerText = `${mid > 0 ? '+' : ''}${mid.toFixed(1)} dB`;
+            document.getElementById('val-eq-treble').innerText = `${treble > 0 ? '+' : ''}${treble.toFixed(1)} dB`;
+
+            clearTimeout(eqDebounceTimer);
+            eqDebounceTimer = setTimeout(() => {
+                isUserInteractingWithEq = false;
+                postEqConfig({ preset: 'custom', bass, mid, treble });
+            }, 300);
+        }
+
+        function onEqGainChange() {
+            isUserInteractingWithEq = true;
+            const gain = parseInt(document.getElementById('slider-eq-gain').value);
+            const gainDb = ((gain - 100) * 0.1).toFixed(1);
+            document.getElementById('val-eq-gain').innerText = `${gain}% (${gainDb >= 0 ? '+' : ''}${gainDb} dB)`;
+
+            const badge = document.getElementById('anti-clipping-badge');
+            if (gain <= 90) {
+                badge.className = 'state-tag active';
+                badge.innerText = 'Anti-Clipping Actiu';
+            } else {
+                badge.className = 'state-tag inactive';
+                badge.innerText = 'Risc Saturació (Alt)';
+            }
+
+            clearTimeout(eqDebounceTimer);
+            eqDebounceTimer = setTimeout(() => {
+                isUserInteractingWithEq = false;
+                postEqConfig({ gain });
+            }, 300);
+        }
+
+        function onSingleBandChange(idx, val) {
+            isUserInteractingWithEq = true;
+            const txt = document.getElementById(`eq-band-val-${idx}`);
+            if (txt) txt.innerText = `${val > 0 ? '+' : ''}${parseFloat(val).toFixed(0)}`;
+
+            clearTimeout(eqDebounceTimer);
+            eqDebounceTimer = setTimeout(() => {
+                isUserInteractingWithEq = false;
+                const bands = [];
+                for (let i = 0; i < 15; i++) {
+                    const s = document.getElementById(`eq-band-slider-${i}`);
+                    bands.push(s ? parseFloat(s.value) : 0);
+                }
+                postEqConfig({ preset: 'custom', bands });
+            }, 350);
+        }
+
+        // Initialize EQ 15 bands elements
+        init15Bands();
 
         // Initialize polling
         refreshData();
@@ -1557,6 +2179,48 @@ class StatusHandler(http.server.BaseHTTPRequestHandler):
             response_data = sonos_play()
         elif path == "/api/sonos/stop":
             response_data = sonos_stop()
+        elif path in ("/api/audio/eq", "/api/eq"):
+            content_len = int(self.headers.get("Content-Length", 0))
+            post_body = self.rfile.read(content_len).decode("utf-8") if content_len > 0 else "{}"
+            try:
+                data = json.loads(post_body) if post_body.strip() else {}
+            except Exception:
+                data = {}
+            current_cfg = get_eq_config()
+            if "preset" in data:
+                current_cfg["preset"] = data["preset"]
+            if "bass" in data:
+                try:
+                    current_cfg["bass"] = float(data["bass"])
+                except (ValueError, TypeError):
+                    pass
+            if "mid" in data:
+                try:
+                    current_cfg["mid"] = float(data["mid"])
+                except (ValueError, TypeError):
+                    pass
+            if "treble" in data:
+                try:
+                    current_cfg["treble"] = float(data["treble"])
+                except (ValueError, TypeError):
+                    pass
+            if "gain" in data:
+                try:
+                    current_cfg["gain"] = int(data["gain"])
+                except (ValueError, TypeError):
+                    pass
+            if "bands" in data and isinstance(data["bands"], list):
+                try:
+                    current_cfg["bands"] = [float(b) for b in data["bands"][:15]]
+                except (ValueError, TypeError):
+                    pass
+
+            updated_cfg = apply_eq_to_pulseaudio(current_cfg)
+            response_data = {
+                "status": "ok",
+                "message": "Equalitzador i guany d'àudio actualitzats correctament",
+                "equalizer": updated_cfg
+            }
         else:
             self.send_response(404)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -1626,6 +2290,24 @@ class StatusHandler(http.server.BaseHTTPRequestHandler):
             body = SWAGGER_HTML.encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
+        # Audio Equalizer Endpoint
+        if path in ("/api/audio/eq", "/api/eq"):
+            eq_data = get_eq_config()
+            resp = {
+                "status": "ok",
+                "equalizer": eq_data,
+                "presets": EQ_PRESETS,
+                "frequencies": EQ_BANDS_FREQ
+            }
+            body = json.dumps(resp, indent=2).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
