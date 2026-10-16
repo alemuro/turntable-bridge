@@ -43,16 +43,19 @@ pulseaudio --start --exit-idle-time=-1 --system=false --disallow-exit >/dev/null
 
 # 3. Audio pipeline, Bluetooth and streaming initialization in background (non-blocking)
 (
-    sleep 1
-    pactl load-module module-switch-on-connect >/dev/null 2>&1 || true
+    # Disable suspend-on-idle to prevent bluetooth audio drops
+    for m in $(pactl list modules short 2>/dev/null | grep module-suspend-on-idle | awk '{print $1}'); do
+        pactl unload-module "$m" 2>/dev/null || true
+    done
+
     pactl load-module module-bluetooth-discover >/dev/null 2>&1 || true
     pactl load-module module-bluetooth-policy >/dev/null 2>&1 || true
 
-    # Initialize master output null-sink and LADSPA equalizer sink
+    # Initialize master output null-sink and stereo LADSPA DJ EQ sink (Low, Mid, High)
     pactl load-module module-null-sink sink_name=turntable_out sink_properties=device.description="Phonos_Master_Output" >/dev/null 2>&1 || true
-    pactl load-module module-ladspa-sink sink_name=turntable_eq sink_master=turntable_out plugin=mbeq_1197 label=mbeq control=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 >/dev/null 2>&1 || true
+    pactl load-module module-ladspa-sink sink_name=turntable_eq sink_master=turntable_out plugin=dj_eq_1901 label=dj_eq control=4.5,0.5,-3.0 >/dev/null 2>&1 || true
     pactl set-default-source turntable_out.monitor >/dev/null 2>&1 || true
-    echo "[+] PulseAudio initialized with LADSPA equalizer pipeline"
+    echo "[+] PulseAudio initialized with stereo DJ EQ pipeline (dj_eq)"
 
     # Start Bluetooth agent and autoconnect daemon if D-Bus socket is available
     if [ -S /var/run/dbus/system_bus_socket ]; then
@@ -63,10 +66,10 @@ pulseaudio --start --exit-idle-time=-1 --system=false --disallow-exit >/dev/null
         echo "[!] Warning: /var/run/dbus/system_bus_socket not detected. Running without host Bluetooth."
     fi
 
-    # Start DarkIce audio streamer
+    # Start DarkIce audio streamer locked to turntable_out.monitor
     sleep 1
-    darkice -c /etc/darkice.cfg &
-    echo "[+] DarkIce streamer active"
+    PULSE_SOURCE=turntable_out.monitor darkice -c /etc/darkice.cfg &
+    echo "[+] DarkIce streamer active (recording turntable_out.monitor)"
 ) &
 
 # 4. Start Phonos API & Web Dashboard immediately for instant Kubernetes Readiness

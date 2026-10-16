@@ -28,38 +28,34 @@ def run_cmd(cmd, timeout=5):
 def restart_darkice():
     run_cmd("pkill -f darkice || true")
     time.sleep(1)
-    run_cmd("darkice -c /etc/darkice.cfg >/dev/null 2>&1 &")
+    run_cmd("PULSE_SOURCE=turntable_out.monitor darkice -c /etc/darkice.cfg >/dev/null 2>&1 &")
 
 EQ_CONFIG_FILE = "/etc/phonos-eq.json"
-EQ_BANDS_FREQ = [50, 100, 156, 220, 311, 440, 622, 880, 1250, 1750, 2500, 3500, 5000, 10000, 20000]
 
 EQ_PRESETS = {
     "warm_vinyl": {
         "name": "Calidesa Vinil",
-        "description": "Ideal per a càpsules ceràmiques i tocadiscs Fenton: suavitza estridències i omple els greus.",
+        "description": "Ideal per a càpsules ceràmiques i tocadiscs Fenton: reforça greus càlids (+4.5 dB) i suavitza aguts estridents (-3.0 dB).",
         "bass": 4.5,
         "mid": 0.5,
         "treble": -3.0,
         "gain": 85,
-        "bands": [4.5, 4.0, 3.0, 2.0, 1.0, 0.5, 0.0, 0.0, 0.0, -0.5, -1.0, -1.5, -2.5, -4.0, -5.0]
     },
     "bass_boost": {
         "name": "Reforç de Greus (Bass+)",
-        "description": "Reforç de greus profunds (+6 dB) per a discos amb so buit o agulles planes.",
+        "description": "Reforç màxim de greus (+6.0 dB) per a discos amb so buit o carències a baixes freqüències.",
         "bass": 6.0,
         "mid": 0.0,
         "treble": 0.0,
         "gain": 85,
-        "bands": [6.0, 5.5, 4.5, 3.0, 1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     },
     "vocal": {
         "name": "Claredat Vocal",
-        "description": "Realça mitjos per a veus i instruments acústics nets.",
-        "bass": 0.0,
-        "mid": 3.0,
+        "description": "Realça mitjos (+3.5 dB) i suavitza greus per a veus, jazz i acústics nets.",
+        "bass": -1.0,
+        "mid": 3.5,
         "treble": 1.0,
         "gain": 85,
-        "bands": [0.0, 0.0, 0.0, 0.5, 1.5, 3.0, 3.5, 3.0, 2.0, 1.0, 0.5, 0.0, 0.0, 0.0, 0.0]
     },
     "flat": {
         "name": "Pla (Bypass)",
@@ -68,19 +64,8 @@ EQ_PRESETS = {
         "mid": 0.0,
         "treble": 0.0,
         "gain": 100,
-        "bands": [0.0] * 15
     }
 }
-
-def compute_bands_from_3way(bass, mid, treble):
-    b_weights = [1.0, 0.9, 0.7, 0.4, 0.15, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-    m_weights = [0.0, 0.0, 0.1, 0.3, 0.6, 0.9, 1.0, 0.9, 0.7, 0.4, 0.1, 0.0, 0.0, 0.0, 0.0]
-    t_weights = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.1, 0.3, 0.5, 0.7, 0.85, 0.95, 1.0, 1.0]
-    bands = []
-    for i in range(15):
-        val = bass * b_weights[i] + mid * m_weights[i] + treble * t_weights[i]
-        bands.append(round(val, 1))
-    return bands
 
 def get_eq_config():
     if os.path.exists(EQ_CONFIG_FILE):
@@ -95,7 +80,6 @@ def get_eq_config():
         "mid": 0.5,
         "treble": -3.0,
         "gain": 85,
-        "bands": list(EQ_PRESETS["warm_vinyl"]["bands"]),
         "anti_clipping": True
     }
 
@@ -113,25 +97,37 @@ def apply_eq_to_pulseaudio(cfg):
         cfg["bass"] = p_data["bass"]
         cfg["mid"] = p_data["mid"]
         cfg["treble"] = p_data["treble"]
-        cfg["bands"] = list(p_data["bands"])
-        if "gain" not in cfg:
+        if "gain" not in cfg or cfg.get("preset_override"):
             cfg["gain"] = p_data.get("gain", 85)
 
-    bands = cfg.get("bands")
-    if not bands or len(bands) != 15:
-        bands = compute_bands_from_3way(
-            float(cfg.get("bass", 0)),
-            float(cfg.get("mid", 0)),
-            float(cfg.get("treble", 0))
-        )
-        cfg["bands"] = bands
+    try:
+        bass = max(-24.0, min(6.0, float(cfg.get("bass", 0.0))))
+    except (ValueError, TypeError):
+        bass = 0.0
 
-    gain = int(cfg.get("gain", 85))
+    try:
+        mid = max(-24.0, min(6.0, float(cfg.get("mid", 0.0))))
+    except (ValueError, TypeError):
+        mid = 0.0
+
+    try:
+        treble = max(-24.0, min(6.0, float(cfg.get("treble", 0.0))))
+    except (ValueError, TypeError):
+        treble = 0.0
+
+    try:
+        gain = int(cfg.get("gain", 85))
+    except (ValueError, TypeError):
+        gain = 85
     gain = max(50, min(100, gain))
+
+    cfg["bass"] = round(bass, 1)
+    cfg["mid"] = round(mid, 1)
+    cfg["treble"] = round(treble, 1)
     cfg["gain"] = gain
     cfg["anti_clipping"] = (gain < 95)
 
-    ctrl_str = ",".join(str(round(float(b), 1)) for b in bands)
+    ctrl_str = f"{cfg['bass']},{cfg['mid']},{cfg['treble']}"
 
     # 1. Assegurar sink master null
     sinks_out = run_cmd("pactl list sinks short")
@@ -139,23 +135,34 @@ def apply_eq_to_pulseaudio(cfg):
         run_cmd("pactl load-module module-null-sink sink_name=turntable_out sink_properties=device.description=Phonos_Master_Output")
         run_cmd("pactl set-default-source turntable_out.monitor")
 
-    # 2. Desconnectar loopback actiu abans de recarregar EQ
-    mods = run_cmd("pactl list modules short")
-    for line in mods.splitlines():
-        if "module-loopback" in line and "turntable_eq" in line:
-            m_id = line.split()[0]
-            run_cmd(f"pactl unload-module {m_id}")
+    # 2. Alternar sink entre turntable_eq_a i turntable_eq_b per a canvi atòmic sense talls
+    current_eq = None
+    for line in sinks_out.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[1].startswith("turntable_eq"):
+            current_eq = parts[1]
+            break
 
-    # 3. Descarregar sink LADSPA antic
-    for line in mods.splitlines():
-        if "module-ladspa-sink" in line and "turntable_eq" in line:
-            m_id = line.split()[0]
-            run_cmd(f"pactl unload-module {m_id}")
+    next_eq = "turntable_eq_b" if current_eq == "turntable_eq_a" else "turntable_eq_a"
 
-    # 4. Carregar nou sink LADSPA amb els valors d'equalització
-    run_cmd(f"pactl load-module module-ladspa-sink sink_name=turntable_eq sink_master=turntable_out plugin=mbeq_1197 label=mbeq control={ctrl_str}")
+    # 3. Carregar el nou sink LADSPA estèreo dj_eq (Lo, Mid, Hi)
+    new_mod_id = run_cmd(
+        f"pactl load-module module-ladspa-sink sink_name={next_eq} sink_master=turntable_out plugin=dj_eq_1901 label=dj_eq control={ctrl_str}"
+    ).strip()
 
-    # 5. Aplicar guany / headroom a la font Bluetooth i reconnectar loopback
+    # 4. Moure live els fluxos de loopback al nou sink
+    inputs_out = run_cmd("pactl list sink-inputs")
+    curr_input_id = None
+    loopback_found = False
+    for line in inputs_out.splitlines():
+        line = line.strip()
+        if line.startswith("Sink Input #"):
+            curr_input_id = line.split("#")[1].strip()
+        elif curr_input_id and ("module-loopback.c" in line or "Loopback" in line):
+            run_cmd(f"pactl move-sink-input {curr_input_id} {next_eq}")
+            loopback_found = True
+
+    # 5. Si el Bluetooth està connectat però no hi havia loopback actiu, crear-lo directament
     sources_out = run_cmd("pactl list sources short")
     bt_source = None
     for line in sources_out.splitlines():
@@ -165,7 +172,31 @@ def apply_eq_to_pulseaudio(cfg):
 
     if bt_source:
         run_cmd(f"pactl set-source-volume {bt_source} {gain}%")
-        run_cmd(f"pactl load-module module-loopback source={bt_source} sink=turntable_eq latency_msec=30")
+        if not loopback_found:
+            run_cmd(f"pactl load-module module-loopback source={bt_source} sink={next_eq} latency_msec=100 adjust_time=5")
+
+    # 6. Descarregar els mòduls LADSPA antics de forma neta
+    mods_out = run_cmd("pactl list modules short")
+    for line in mods_out.splitlines():
+        if "module-ladspa-sink" in line:
+            parts = line.split()
+            m_id = parts[0]
+            if m_id != new_mod_id:
+                run_cmd(f"pactl unload-module {m_id}")
+
+    # 7. Assegurar que DarkIce grava de turntable_out.monitor
+    so_out = run_cmd("pactl list source-outputs")
+    curr_so_id = None
+    for line in so_out.splitlines():
+        line = line.strip()
+        if line.startswith("Source Output #"):
+            curr_so_id = line.split("#")[1].strip()
+        elif curr_so_id and "darkice" in line.lower():
+            run_cmd(f"pactl move-source-output {curr_so_id} turntable_out.monitor")
+
+    # 8. Si DarkIce no està actiu, iniciar-lo
+    if not run_cmd("pgrep -x darkice"):
+        run_cmd("PULSE_SOURCE=turntable_out.monitor darkice -c /etc/darkice.cfg >/dev/null 2>&1 &")
 
     save_eq_config(cfg)
     return cfg
@@ -618,7 +649,7 @@ OPENAPI_SPEC = {
         "/api/audio/eq": {
             "get": {
                 "summary": "Obtenir configuració de l'equalitzador d'àudio",
-                "description": "Retorna el preset actiu, bandes en dB de LADSPA (50Hz a 20kHz), estat anti-clipping i guany d'entrada.",
+                "description": "Retorna el preset actiu, valors en dB de l'equalitzador estèreo DJ EQ (Bass, Mid, Treble de -24 a +6 dB), estat anti-clipping i guany d'entrada.",
                 "responses": {
                     "200": {
                         "description": "Configuració d'equalitzador retornada correctament",
@@ -636,7 +667,6 @@ OPENAPI_SPEC = {
                                                 "mid": {"type": "number", "example": 0.5},
                                                 "treble": {"type": "number", "example": -3.0},
                                                 "gain": {"type": "integer", "example": 85},
-                                                "bands": {"type": "array", "items": {"type": "number"}},
                                                 "anti_clipping": {"type": "boolean", "example": True}
                                             }
                                         }
@@ -649,9 +679,9 @@ OPENAPI_SPEC = {
             },
             "post": {
                 "summary": "Actualitzar configuració d'equalitzador i guany d'entrada",
-                "description": "Aplica canvis en calent a PulseAudio LADSPA (mbeq 15 bandes) i ajusta el volum de protecció contra saturació.",
+                "description": "Aplica canvis en calent a PulseAudio LADSPA (estèreo dj_eq 3 bandes) amb transició suau i ajusta el guany d'entrada.",
                 "requestBody": {
-                    "description": "Dades d'equalització (preset, bass, mid, treble, gain, o bandes individuals)",
+                    "description": "Dades d'equalització (preset, bass, mid, treble, gain)",
                     "content": {
                         "application/json": {
                             "schema": {
@@ -661,8 +691,7 @@ OPENAPI_SPEC = {
                                     "bass": {"type": "number", "example": 4.5},
                                     "mid": {"type": "number", "example": 0.5},
                                     "treble": {"type": "number", "example": -3.0},
-                                    "gain": {"type": "integer", "example": 85},
-                                    "bands": {"type": "array", "items": {"type": "number"}}
+                                    "gain": {"type": "integer", "example": 85}
                                 }
                             }
                         }
@@ -1691,7 +1720,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                             <span class="label">Greus (Bass)</span>
                             <span class="val" id="val-eq-bass">+4.5 dB</span>
                         </div>
-                        <input type="range" class="eq-range-input" id="slider-eq-bass" min="-12" max="12" step="0.5" value="4.5" oninput="onEq3WayChange()">
+                        <input type="range" class="eq-range-input" id="slider-eq-bass" min="-12" max="6" step="0.5" value="4.5" oninput="onEq3WayChange()">
                         <span style="font-size:10px;color:var(--text-muted);">50 Hz - 250 Hz (Cos i profunditat)</span>
                     </div>
 
@@ -1700,7 +1729,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                             <span class="label">Mitjos (Mid)</span>
                             <span class="val" id="val-eq-mid">+0.5 dB</span>
                         </div>
-                        <input type="range" class="eq-range-input" id="slider-eq-mid" min="-12" max="12" step="0.5" value="0.5" oninput="onEq3WayChange()">
+                        <input type="range" class="eq-range-input" id="slider-eq-mid" min="-12" max="6" step="0.5" value="0.5" oninput="onEq3WayChange()">
                         <span style="font-size:10px;color:var(--text-muted);">400 Hz - 3 kHz (Veus i presència)</span>
                     </div>
 
@@ -1709,7 +1738,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                             <span class="label">Aguts (Treble)</span>
                             <span class="val" id="val-eq-treble">-3.0 dB</span>
                         </div>
-                        <input type="range" class="eq-range-input" id="slider-eq-treble" min="-12" max="12" step="0.5" value="-3.0" oninput="onEq3WayChange()">
+                        <input type="range" class="eq-range-input" id="slider-eq-treble" min="-12" max="6" step="0.5" value="-3.0" oninput="onEq3WayChange()">
                         <span style="font-size:10px;color:var(--text-muted);">4 kHz - 20 kHz (Sibilàncies i aire)</span>
                     </div>
                 </div>
@@ -1722,19 +1751,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                     </div>
                     <input type="range" class="eq-range-input" id="slider-eq-gain" min="50" max="100" step="1" value="85" oninput="onEqGainChange()">
                     <span style="font-size:11px;color:var(--text-secondary);line-height:1.3;" id="gain-help-text">
-                        Nivell òptim al 80-85% per evitar clipping digital amb els pics de volum del tocadiscs Fenton.
+                        Nivell recomanat al 80-85% per evitar clipping digital amb els pics de volum del tocadiscs Fenton.
                     </span>
                 </div>
-
-                <!-- Collapsible 15-Band LADSPA details -->
-                <details class="eq-bands-drawer">
-                    <summary style="cursor:pointer;font-size:11.5px;color:var(--sky-accent);font-weight:600;user-select:none;">
-                        Ajust Fi de 15 Bandes LADSPA (mbeq)
-                    </summary>
-                    <div class="eq-bands-grid" id="eq-15bands-container">
-                        <!-- Populated by JS -->
-                    </div>
-                </details>
             </section>
 
             <!-- 2-Column Metrics -->
@@ -1827,6 +1846,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                 toast.classList.remove('visible');
             }, 3000);
         }
+        window.showToast = displayToast;
 
         async function executePost(url, pendingMsg) {
             try {
@@ -1963,39 +1983,18 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         }
 
         // --- Equalizer Frontend Logic ---
-        const EQ_FREQS = [50, 100, 156, 220, 311, 440, 622, 880, 1250, 1750, 2500, 3500, 5000, 10000, 20000];
         const PRESET_DESCRIPTIONS = {
             warm_vinyl: "🎵 Calidesa Vinil: Reforç de greus càlids (+4.5 dB) i atenuació de sibilàncies agudes (-3.0 dB) per compensar càpsules ceràmiques tipus Fenton.",
             bass_boost: "🔊 Reforç Greus (Bass+): Greus profunds (+6.0 dB) per omplir l'habitació a Sonos.",
-            vocal: "🎙️ Claredat Vocal: Realça freqüències mitjanes (+3.0 dB) per a veus, jazz i acústics.",
-            flat: "⚖️ Pla (Bypass): Corba neutra (0 dB a totes les bandes sense coloració sonora).",
-            custom: "⚙️ Personalitzat: Ajust a mida de greus, mitjos, aguts o bandes individuals."
+            vocal: "🎙️ Claredat Vocal: Realça freqüències mitjanes (+3.5 dB) per a veus, jazz i acústics nets.",
+            flat: "⚖️ Pla (Bypass): Corba neutra (0 dB a greus, mitjos i aguts sense coloració).",
+            custom: "⚙️ Personalitzat: Ajust a mida dels controls tonals de l'equalitzador."
         };
 
         let isUserInteractingWithEq = false;
         let eqDebounceTimer = null;
 
-        function init15Bands() {
-            const container = document.getElementById('eq-15bands-container');
-            if (!container || container.children.length > 0) return;
-            EQ_FREQS.forEach((freq, idx) => {
-                const label = freq >= 1000 ? `${(freq/1000).toFixed(freq % 1000 ? 1 : 0)}k` : `${freq}`;
-                const col = document.createElement('div');
-                col.className = 'eq-band-col';
-                col.innerHTML = `
-                    <span id="eq-band-val-${idx}">0</span>
-                    <input type="range" class="eq-band-slider" id="eq-band-slider-${idx}" min="-12" max="12" step="0.5" value="0"
-                           oninput="onSingleBandChange(${idx}, this.value)"
-                           onmousedown="isUserInteractingWithEq=true" onmouseup="isUserInteractingWithEq=false"
-                           ontouchstart="isUserInteractingWithEq=true" ontouchend="isUserInteractingWithEq=false">
-                    <span>${label}</span>
-                `;
-                container.appendChild(col);
-            });
-        }
-
         function syncEqUI(eq) {
-            init15Bands();
             const preset = eq.preset || 'warm_vinyl';
             document.querySelectorAll('.btn-eq-preset').forEach(btn => {
                 btn.classList.remove('active');
@@ -2032,20 +2031,11 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                 badge.className = 'state-tag inactive';
                 badge.innerText = 'Risc Saturació (Alt)';
             }
-
-            if (eq.bands && Array.isArray(eq.bands)) {
-                eq.bands.forEach((val, idx) => {
-                    const slider = document.getElementById(`eq-band-slider-${idx}`);
-                    const text = document.getElementById(`eq-band-val-${idx}`);
-                    if (slider) slider.value = val;
-                    if (text) text.innerText = `${val > 0 ? '+' : ''}${parseFloat(val).toFixed(0)}`;
-                });
-            }
         }
 
         async function postEqConfig(payload) {
             try {
-                showToast("Aplicant canvis d'equalitzador a l'instant...");
+                displayToast("Aplicant canvis d'equalitzador a l'instant...");
                 const res = await fetch('/api/audio/eq', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
@@ -2053,22 +2043,35 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                 });
                 const data = await res.json();
                 if (data.status === 'ok') {
-                    showToast(data.message || "Equalitzador actualitzat");
-                    syncEqUI(data.equalizer);
+                    displayToast(data.message || "Equalitzador actualitzat");
+                    if (data.equalizer) {
+                        syncEqUI(data.equalizer);
+                    }
                 } else {
-                    showToast("Error en aplicar equalitzador");
+                    displayToast("Error en aplicar equalitzador");
                 }
             } catch (err) {
-                showToast(`Error de connexió: ${err.message}`);
+                displayToast(`Error de connexió: ${err.message}`);
             }
         }
 
         function selectPreset(presetName) {
-            postEqConfig({ preset: presetName });
+            document.querySelectorAll('.btn-eq-preset').forEach(btn => btn.classList.remove('active'));
+            const activeBtn = document.getElementById(`preset-btn-${presetName}`);
+            if (activeBtn) activeBtn.classList.add('active');
+
+            const descEl = document.getElementById('eq-preset-desc');
+            if (descEl) descEl.innerText = PRESET_DESCRIPTIONS[presetName] || PRESET_DESCRIPTIONS.custom;
+
+            postEqConfig({ preset: presetName, preset_override: true });
         }
 
         function onEq3WayChange() {
             isUserInteractingWithEq = true;
+            document.querySelectorAll('.btn-eq-preset').forEach(btn => btn.classList.remove('active'));
+            const descEl = document.getElementById('eq-preset-desc');
+            if (descEl) descEl.innerText = PRESET_DESCRIPTIONS.custom;
+
             const bass = parseFloat(document.getElementById('slider-eq-bass').value);
             const mid = parseFloat(document.getElementById('slider-eq-mid').value);
             const treble = parseFloat(document.getElementById('slider-eq-treble').value);
@@ -2105,26 +2108,6 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                 postEqConfig({ gain });
             }, 300);
         }
-
-        function onSingleBandChange(idx, val) {
-            isUserInteractingWithEq = true;
-            const txt = document.getElementById(`eq-band-val-${idx}`);
-            if (txt) txt.innerText = `${val > 0 ? '+' : ''}${parseFloat(val).toFixed(0)}`;
-
-            clearTimeout(eqDebounceTimer);
-            eqDebounceTimer = setTimeout(() => {
-                isUserInteractingWithEq = false;
-                const bands = [];
-                for (let i = 0; i < 15; i++) {
-                    const s = document.getElementById(`eq-band-slider-${i}`);
-                    bands.push(s ? parseFloat(s.value) : 0);
-                }
-                postEqConfig({ preset: 'custom', bands });
-            }, 350);
-        }
-
-        // Initialize EQ 15 bands elements
-        init15Bands();
 
         // Initialize polling
         refreshData();
@@ -2189,6 +2172,8 @@ class StatusHandler(http.server.BaseHTTPRequestHandler):
             current_cfg = get_eq_config()
             if "preset" in data:
                 current_cfg["preset"] = data["preset"]
+            if "preset_override" in data:
+                current_cfg["preset_override"] = bool(data["preset_override"])
             if "bass" in data:
                 try:
                     current_cfg["bass"] = float(data["bass"])
