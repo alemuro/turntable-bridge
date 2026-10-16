@@ -50,6 +50,14 @@ while true; do
             echo "[$(date)] Connected clean loopback: $BT_SOURCE -> $EQ_SINK"
         fi
 
+        # Ensure active loopback routes to EQ_SINK (not directly to turntable_out)
+        EQ_SINK=$(pactl list sinks short 2>/dev/null | grep -E "turntable_eq" | awk '{print $2}' | tail -n 1)
+        if [ -n "$EQ_SINK" ]; then
+            for inp in $(pactl list sink-inputs short 2>/dev/null | grep -i loopback | awk '{print $1}'); do
+                pactl move-sink-input "$inp" "$EQ_SINK" 2>/dev/null || true
+            done
+        fi
+
         # Ensure DarkIce captures turntable_out.monitor
         for so in $(pactl list source-outputs short 2>/dev/null | grep -i darkice | awk '{print $1}'); do
             pactl move-source-output "$so" turntable_out.monitor >/dev/null 2>&1 || true

@@ -53,7 +53,8 @@ pulseaudio --start --exit-idle-time=-1 --system=false --disallow-exit >/dev/null
 
     # Initialize master output null-sink and stereo LADSPA DJ EQ sink (Low, Mid, High)
     pactl load-module module-null-sink sink_name=turntable_out sink_properties=device.description="Phonos_Master_Output" >/dev/null 2>&1 || true
-    pactl load-module module-ladspa-sink sink_name=turntable_eq sink_master=turntable_out plugin=dj_eq_1901 label=dj_eq control=4.5,0.5,-3.0 >/dev/null 2>&1 || true
+    pactl load-module module-ladspa-sink sink_name=turntable_eq_a sink_master=turntable_out plugin=dj_eq_1901 label=dj_eq control=4.5,0.5,-3.0 >/dev/null 2>&1 || true
+    pactl set-default-sink turntable_eq_a >/dev/null 2>&1 || true
     pactl set-default-source turntable_out.monitor >/dev/null 2>&1 || true
     echo "[+] PulseAudio initialized with stereo DJ EQ pipeline (dj_eq)"
 
