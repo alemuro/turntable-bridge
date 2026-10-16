@@ -637,7 +637,7 @@ OPENAPI_SPEC = {
                                                 "treble": {"type": "number", "example": -3.0},
                                                 "gain": {"type": "integer", "example": 85},
                                                 "bands": {"type": "array", "items": {"type": "number"}},
-                                                "anti_clipping": {"type": "boolean", "example": true}
+                                                "anti_clipping": {"type": "boolean", "example": True}
                                             }
                                         }
                                     }
