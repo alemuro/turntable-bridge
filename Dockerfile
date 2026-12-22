@@ -3,7 +3,7 @@ FROM debian:trixie-slim
 ENV DEBIAN_FRONTEND=noninteractive
 
 # Install dependencies: Audio, Icecast, DarkIce, PulseAudio, Bluetooth and Python
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
     icecast2 \
     darkice \
     pulseaudio \
