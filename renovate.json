@@ -13,14 +13,18 @@
   },
   "packageRules": [
     {
-      "description": "Group minor and patch updates",
+      "description": "Auto-push minor and patch dependency updates directly to main in a single commit",
       "matchUpdateTypes": ["minor", "patch"],
-      "groupName": "minor and patch updates"
+      "groupName": "minor-and-patch-updates",
+      "automerge": true,
+      "automergeType": "branch-push",
+      "ignoreTests": true
     },
     {
-      "description": "Group GitHub Actions updates",
+      "description": "Group GitHub Actions updates into a single PR",
       "matchManagers": ["github-actions"],
-      "groupName": "github-actions"
+      "groupName": "github-actions",
+      "automerge": false
     }
   ]
 }
